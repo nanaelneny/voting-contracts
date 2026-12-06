@@ -105,3 +105,38 @@ CREATE TABLE dbo.RelayLog (
     latency_ms        INT            NULL,       -- request received -> transaction confirmed
     created_at        DATETIME2      NOT NULL CONSTRAINT DF_RelayLog_created_at DEFAULT SYSUTCDATETIME()
 );
+
+-- ── Eligibility (added December 2026) ──
+
+-- Email verification. Accounts made before this column existed start unverified and get a
+-- code the next time they need one; admins are created by the officer, so they count as verified.
+-- The UPDATE is inside EXEC(...) for the same reason as the index above: the column doesn't
+-- exist yet when SQL Server first reads this script.
+IF COL_LENGTH('dbo.Users', 'email_verified') IS NULL
+BEGIN
+    ALTER TABLE dbo.Users ADD email_verified BIT NOT NULL CONSTRAINT DF_Users_email_verified DEFAULT 0;
+    EXEC('UPDATE dbo.Users SET email_verified = 1 WHERE role = ''admin''');
+END
+
+-- The latest email code for each account. Only a keyed hash of the code is kept, so reading
+-- this table doesn't let anyone verify an email address they don't own.
+IF OBJECT_ID('dbo.EmailCodes', 'U') IS NULL
+CREATE TABLE dbo.EmailCodes (
+    user_id    INT        NOT NULL PRIMARY KEY CONSTRAINT FK_EmailCodes_Users REFERENCES dbo.Users(id) ON DELETE CASCADE,
+    code_hash  CHAR(64)   NOT NULL,
+    expires_at DATETIME2  NOT NULL,   -- UTC
+    attempts   INT        NOT NULL CONSTRAINT DF_EmailCodes_attempts DEFAULT 0,   -- wrong guesses so far
+    sent_at    DATETIME2  NOT NULL CONSTRAINT DF_EmailCodes_sent_at DEFAULT SYSUTCDATETIME()
+);
+
+-- Who may register for an election, uploaded by the election officer (e.g. the registry's
+-- list of current students). When an election has no rows here, the officer checks every
+-- registration by hand instead.
+IF OBJECT_ID('dbo.EligibleVoters', 'U') IS NULL
+CREATE TABLE dbo.EligibleVoters (
+    election_id INT            NOT NULL CONSTRAINT FK_EligibleVoters_Elections REFERENCES dbo.Elections(id) ON DELETE CASCADE,
+    member_id   NVARCHAR(50)   NOT NULL,   -- normalised: no spaces, upper case
+    email       NVARCHAR(255)  NULL,       -- lower case; when set, the voter's account must use this email
+    full_name   NVARCHAR(150)  NULL,
+    CONSTRAINT PK_EligibleVoters PRIMARY KEY (election_id, member_id)
+);

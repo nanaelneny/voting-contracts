@@ -28,7 +28,7 @@ function assertEditable(election) {
   if (election.chainElectionId) throw conflict("This election is already published and can't be changed", "ALREADY_PUBLISHED");
 }
 
-function createElectionService({ repo, chain, clock, config }) {
+function createElectionService({ repo, chain, clock, config, eligibility }) {
   /** Election state from the chain, with the phase corrected for clock lag. */
   async function chainState(chainElectionId) {
     const state = await chain.getElection(chainElectionId);
@@ -44,12 +44,30 @@ function createElectionService({ repo, chain, clock, config }) {
   }
 
   /**
+   * Nobody goes on the blockchain unless they're on the election's eligible voter list (if it
+   * has one). Approval already checks this, but the officer may have changed the list since.
+   */
+  async function assertApprovedAreEligible(election) {
+    if (!eligibility) return;
+    const check = await eligibility.checker(election.id);
+    const approved = await repo.listRegistrations(election.id, { status: "approved" });
+    const blocked = approved.filter((r) => !r.onChain && ["not_listed", "email_mismatch"].includes(check(r.user)));
+    if (blocked.length > 0) {
+      throw conflict(
+        `${blocked.length} approved voter${blocked.length === 1 ? " isn't" : "s aren't"} on the eligible voter list any more. Reject ${blocked.length === 1 ? "that registration" : "those registrations"} before publishing.`,
+        "NOT_ELIGIBLE"
+      );
+    }
+  }
+
+  /**
    * Push approved, not-yet-added voters into the election's Semaphore group.
    * Safe to repeat: commitments already in the group are just marked as added.
    */
   async function syncVoters(election) {
     if (!election.chainElectionId) throw conflict("Publish the election first", "NOT_PUBLISHED");
     const state = await ensureSetupPhase(election);
+    await assertApprovedAreEligible(election);
     const pending = await repo.listApprovedOffChain(election.id);
 
     const toAdd = [];
@@ -83,6 +101,7 @@ function createElectionService({ repo, chain, clock, config }) {
 
     let chainElectionId = election.chainElectionId;
     if (!chainElectionId) {
+      await assertApprovedAreEligible(election);
       // With very few voters, the result itself gives away how people voted
       // (with one voter, the count IS their vote). The proof can't hide that.
       const voters = (await repo.listApprovedOffChain(election.id)).length;

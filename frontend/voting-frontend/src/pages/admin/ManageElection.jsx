@@ -6,6 +6,7 @@ import Results from "../../components/Results";
 import Avatar from "../../components/Avatar";
 import { prepareCandidatePhoto } from "../../lib/photo";
 import { useSettings } from "../../lib/settings";
+import { readVoterList, SAMPLE_CSV } from "../../lib/voterList";
 import { Check, EmptyState, ErrorNotice, Notice, PageLoading, StatusTag, useAction, useLoad } from "../../components/ui";
 import { ElectionForm } from "./AdminPages";
 
@@ -17,6 +18,7 @@ export default function ManageElection() {
   const electionId = Number(id);
   const detail = useLoad(() => api.getElection(electionId), [electionId]);
   const regs = useLoad(() => api.listRegistrations(electionId), [electionId]);
+  const eligible = useLoad(() => api.getEligible(electionId), [electionId]);
   const [resultsKey, setResultsKey] = useState(0);
   // The blockchain is the authority on whether the result has been recorded (anyone can record it).
   const chainResult = useLoad(() => api.getResults(electionId), [electionId, resultsKey]);
@@ -43,9 +45,18 @@ export default function ManageElection() {
 
       <div className="mt-12 grid gap-10 lg:grid-cols-[minmax(0,1fr)_22rem] lg:gap-14">
         <div className="space-y-12">
-          {EDITABLE.includes(election.status) && <SetupChecklist candidates={candidates} registrations={registrations} />}
+          {EDITABLE.includes(election.status) && (
+            <SetupChecklist candidates={candidates} registrations={registrations} listCount={eligible.data?.count ?? 0} />
+          )}
           <Details election={election} onSaved={detail.reload} />
           <Candidates election={election} candidates={candidates} onChange={detail.reload} />
+          <EligibleList
+            election={election}
+            state={eligible}
+            onChange={async () => {
+              await Promise.all([eligible.reload(), regs.reload()]);
+            }}
+          />
           <Registrations election={election} state={regs} />
         </div>
         <aside className="space-y-8">
@@ -67,10 +78,11 @@ export default function ManageElection() {
   );
 }
 
-function SetupChecklist({ candidates, registrations }) {
+function SetupChecklist({ candidates, registrations, listCount }) {
   const approved = registrations.filter((r) => r.status === "approved").length;
   const steps = [
     { done: candidates.length > 0, text: "Add the candidates" },
+    { done: listCount > 0, text: "Upload the list of eligible voters, so only they can register" },
     { done: approved > 0, text: "Approve voters' registrations" },
     { done: false, text: "Publish the election to the blockchain, at least a few minutes before voting opens" },
   ];
@@ -241,6 +253,189 @@ function PhotoControls({ election, candidate, onChange }) {
   );
 }
 
+/** Downloads text as a file (the sample voter list). */
+function downloadText(text, filename) {
+  const url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/**
+ * Who may vote: the officer uploads a CSV of eligible voters (e.g. from the registry).
+ * Without one, every registration has to be checked by hand.
+ */
+function EligibleList({ election, state, onChange }) {
+  const { memberIdLabel } = useSettings();
+  const [file, setFile] = useState(null); // { name, voters, errors, skipped }
+  const [replacing, setReplacing] = useState(false);
+  const input = useRef(null);
+  const saving = useAction();
+  const removing = useAction();
+  const editable = BEFORE_VOTING.includes(election.status);
+  const count = state.data?.count ?? 0;
+
+  const choose = async (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (!f) return;
+    if (f.size > 8 * 1024 * 1024) {
+      setFile({ name: f.name, voters: [], errors: ["That file is too big (8 MB at most)."], skipped: [] });
+      return;
+    }
+    if (/\.xlsx?$/i.test(f.name)) {
+      setFile({ name: f.name, voters: [], errors: ["That's an Excel workbook. In Excel, choose File → Save As → CSV, then upload the .csv file."], skipped: [] });
+      return;
+    }
+    setFile({ name: f.name, ...readVoterList(await f.text()) });
+  };
+  const save = () =>
+    saving.run(async () => {
+      await api.setEligible(election.id, file.voters);
+      setFile(null);
+      setReplacing(false);
+      await onChange();
+    });
+  const remove = () =>
+    removing.run(async () => {
+      await api.removeEligible(election.id);
+      await onChange();
+    });
+
+  const picker = (
+    <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2">
+      <input ref={input} type="file" accept=".csv,text/csv" className="sr-only" id="voter-list" onChange={choose} />
+      <label htmlFor="voter-list" className="btn-primary cursor-pointer">Choose a CSV file</label>
+      <button type="button" className="btn-link text-sm" onClick={() => downloadText(SAMPLE_CSV, "eligible-voters-sample.csv")}>
+        Download a sample file
+      </button>
+      {replacing && <button type="button" className="btn-link text-sm text-muted" onClick={() => setReplacing(false)}>Cancel</button>}
+    </div>
+  );
+
+  return (
+    <section aria-labelledby="eligible">
+      <h2 id="eligible">Who can vote</h2>
+      {state.error && <ErrorNotice error={state.error} className="mt-3" />}
+
+      {file ? (
+        <div className="panel mt-4 p-6">
+          <p className="text-sm text-muted">{file.name}</p>
+          {file.errors.length > 0 ? (
+            <>
+              <p className="mt-1 font-semibold text-bad">This file needs fixing before it can be used</p>
+              <ul className="mt-3 list-disc space-y-1 pl-5 text-sm">
+                {file.errors.slice(0, 8).map((e) => <li key={e}>{e}</li>)}
+                {file.errors.length > 8 && <li>…and {file.errors.length - 8} more</li>}
+              </ul>
+              <button type="button" className="btn-secondary mt-5" onClick={() => setFile(null)}>Choose another file</button>
+            </>
+          ) : (
+            <>
+              <p className="mt-1 text-2xl font-semibold tracking-tight tabular-nums">
+                {file.voters.length.toLocaleString()} eligible voter{file.voters.length === 1 ? "" : "s"}
+              </p>
+              <p className="text-sm text-muted">
+                {file.voters.filter((v) => v.email).length.toLocaleString()} with an email address
+                {file.skipped.length > 0 && `, ${file.skipped.length} empty row${file.skipped.length === 1 ? "" : "s"} skipped`}
+              </p>
+              <div className="mt-4 overflow-x-auto rounded-xl bg-paper px-4 py-1">
+                <table className="w-full text-left text-sm">
+                  <thead className="text-muted">
+                    <tr className="border-b border-rule">
+                      <th className="py-2 pr-3 font-medium">{memberIdLabel}</th>
+                      <th className="py-2 pr-3 font-medium">Email</th>
+                      <th className="py-2 font-medium">Name</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-rule">
+                    {file.voters.slice(0, 4).map((v) => (
+                      <tr key={v.memberId}>
+                        <td className="py-2 pr-3 font-medium tabular-nums">{v.memberId}</td>
+                        <td className="py-2 pr-3">{v.email || <span className="text-muted">–</span>}</td>
+                        <td className="py-2">{v.fullName || <span className="text-muted">–</span>}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                {file.voters.length > 4 && <p className="py-2 text-xs text-muted">…and {(file.voters.length - 4).toLocaleString()} more</p>}
+              </div>
+              {count > 0 && <p className="mt-4 text-sm text-warn">This replaces the current list of {count.toLocaleString()}.</p>}
+              <div className="mt-5 flex flex-wrap gap-2">
+                <button type="button" className="btn-primary" disabled={saving.busy} onClick={save}>
+                  {saving.busy ? "Saving…" : "Use this list"}
+                </button>
+                <button type="button" className="btn-secondary" disabled={saving.busy} onClick={() => setFile(null)}>Cancel</button>
+              </div>
+              <ErrorNotice error={saving.error} className="mt-4" />
+            </>
+          )}
+        </div>
+      ) : count > 0 ? (
+        <div className="panel mt-4 p-6">
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="grid size-11 shrink-0 place-items-center rounded-full bg-good-wash text-good" aria-hidden="true">
+              <Check className="size-5" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-lg font-semibold tracking-tight tabular-nums">{count.toLocaleString()} eligible voter{count === 1 ? "" : "s"}</p>
+              <p className="text-sm text-muted">
+                Only people on this list can register.
+                {state.data.withEmail > 0 && ` ${state.data.withEmail.toLocaleString()} must use the email address on the list.`}
+              </p>
+            </div>
+          </div>
+          {editable && !replacing && (
+            <div className="mt-5 flex flex-wrap gap-2 border-t border-rule pt-5">
+              <button type="button" className="btn-secondary" onClick={() => setReplacing(true)}>Replace the list</button>
+              <ConfirmButton
+                className="btn-danger"
+                label="Stop using a list"
+                confirmText="Anyone with an account will be able to register, and you'll check each one by hand. Continue?"
+                busyLabel="Removing…"
+                busy={removing.busy}
+                onConfirm={remove}
+              />
+            </div>
+          )}
+          {replacing && picker}
+          <ErrorNotice error={removing.error} className="mt-4" />
+        </div>
+      ) : (
+        <div className="mt-4 rounded-2xl bg-warn-wash p-6">
+          <p className="font-semibold text-warn">No voter list yet</p>
+          <p className="mt-1 text-[0.9375rem] text-ink/80">
+            {editable
+              ? `Anyone with an account can register, so you'd have to check every registration yourself. Upload the list of eligible voters (for example, current students from the registry) and the app checks everyone automatically: past students and made-up ${memberIdLabel}s are turned away.`
+              : "This election didn't use a voter list. Registrations were checked by hand."}
+          </p>
+          {editable && (
+            <>
+              <p className="mt-3 text-sm text-muted">
+                A CSV file with a “{memberIdLabel}” column, and optionally “Email” and “Name”. In Excel: File → Save As → CSV.
+              </p>
+              {picker}
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const ELIGIBILITY = {
+  eligible: { label: "On the list", className: "text-good bg-good-wash" },
+  not_listed: { label: "Not on the list", className: "text-bad bg-bad-wash" },
+  email_mismatch: { label: "Different email", className: "text-warn bg-warn-wash" },
+};
+
+/** The review endpoint takes up to 1,000 registrations at a time. */
+async function reviewInBatches(electionId, ids, status) {
+  for (let i = 0; i < ids.length; i += 1000) await api.reviewRegistrations(electionId, ids.slice(i, i + 1000), status);
+}
+
 const TABS = [
   { key: "pending", label: "Waiting", empty: "No one is waiting for approval" },
   { key: "approved", label: "Approved", empty: "No one has been approved yet" },
@@ -262,12 +457,17 @@ function Registrations({ election, state }) {
     next.has(id) ? next.delete(id) : next.add(id);
     setSelected(next);
   };
-  const review = (status) =>
+  const review = (status, ids = [...selected]) =>
     run(async () => {
-      await api.reviewRegistrations(election.id, [...selected], status);
+      await reviewInBatches(election.id, ids, status);
       setSelected(new Set());
       await state.reload();
     });
+  // With a voter list, the officer can approve or turn away everyone in one go.
+  const hasList = all.some((r) => r.eligible !== null);
+  const waiting = all.filter((r) => r.status === "pending" && !r.onChain);
+  const listed = waiting.filter((r) => r.eligible === "eligible");
+  const unlisted = waiting.filter((r) => r.eligible && r.eligible !== "eligible");
 
   return (
     <section aria-labelledby="registrations">
@@ -292,6 +492,20 @@ function Registrations({ election, state }) {
       </div>
 
       {state.error && <ErrorNotice error={state.error} className="mt-3" />}
+      {canReview && hasList && tab === "pending" && (listed.length > 0 || unlisted.length > 0) && (
+        <div className="mt-4 flex flex-wrap gap-2">
+          {listed.length > 0 && (
+            <button type="button" className="btn-primary" disabled={busy} onClick={() => review("approved", listed.map((r) => r.id))}>
+              Approve everyone on the list ({listed.length.toLocaleString()})
+            </button>
+          )}
+          {unlisted.length > 0 && (
+            <button type="button" className="btn-danger" disabled={busy} onClick={() => review("rejected", unlisted.map((r) => r.id))}>
+              Reject everyone not on it ({unlisted.length.toLocaleString()})
+            </button>
+          )}
+        </div>
+      )}
       {rows.length === 0 ? (
         <EmptyState icon="person" title={TABS.find((t) => t.key === tab).empty} className="mt-4">
           {tab === "pending" && "Voters appear here when they register for this election."}
@@ -335,6 +549,11 @@ function Registrations({ election, state }) {
                   <td className="py-2.5 pr-3">
                     <span className="block font-semibold">{r.user.fullName}</span>
                     <span className="block text-xs text-muted">{r.user.email}</span>
+                    {r.eligible && (
+                      <span className={`mt-1.5 inline-block whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${ELIGIBILITY[r.eligible].className}`}>
+                        {ELIGIBILITY[r.eligible].label}
+                      </span>
+                    )}
                   </td>
                   <td className="py-2.5 pr-3">{r.user.memberId || <span className="text-muted">–</span>}</td>
                   <td className="whitespace-nowrap py-2.5 pr-3 text-muted">{formatDateTime(r.createdAt)}</td>

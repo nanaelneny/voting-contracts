@@ -56,4 +56,18 @@ function authLimiters(config) {
   return { login: [loginPerIp, loginPerAccount], signup: signupPerIp };
 }
 
-module.exports = { securityHeaders, authLimiters };
+/**
+ * Limits on email codes, counted per account (these routes need a login).
+ * Each code also allows only 5 wrong guesses (see emailVerification.js); these limits stop
+ * someone asking for code after code, or flooding a voter's inbox.
+ */
+function emailCodeLimiters() {
+  const perAccount = (req) => `user:${req.user.id}`;
+  const common = { standardHeaders: "draft-7", legacyHeaders: false, keyGenerator: perAccount };
+  return {
+    send: rateLimit({ ...common, windowMs: 60 * 60_000, limit: 6, message: tooMany("Too many codes asked for. Wait an hour and try again.") }),
+    verify: rateLimit({ ...common, windowMs: 15 * 60_000, limit: 20, message: tooMany("Too many tries. Wait 15 minutes and try again.") }),
+  };
+}
+
+module.exports = { securityHeaders, authLimiters, emailCodeLimiters };

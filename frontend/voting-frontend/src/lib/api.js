@@ -65,6 +65,8 @@ export const api = {
   register: (body) => request("POST", "/auth/register", { body }),
   login: (body) => request("POST", "/auth/login", { body }),
   me: () => request("GET", "/auth/me"),
+  sendEmailCode: () => request("POST", "/auth/email-code"),
+  verifyEmail: (code) => request("POST", "/auth/verify-email", { body: { code } }),
 
   // Elections (public)
   listElections: () => request("GET", "/elections"),
@@ -88,6 +90,9 @@ export const api = {
   removeCandidate: (id, candidateId) => request("DELETE", `/elections/${id}/candidates/${candidateId}`),
   setCandidatePhoto: (id, candidateId, image) => request("PUT", `/elections/${id}/candidates/${candidateId}/photo`, { body: { image } }),
   removeCandidatePhoto: (id, candidateId) => request("DELETE", `/elections/${id}/candidates/${candidateId}/photo`),
+  getEligible: (id) => request("GET", `/elections/${id}/eligible-voters`),
+  setEligible: (id, voters) => request("PUT", `/elections/${id}/eligible-voters`, { body: { voters } }),
+  removeEligible: (id) => request("DELETE", `/elections/${id}/eligible-voters`),
   listRegistrations: (id, status) => request("GET", `/elections/${id}/registrations${status ? `?status=${status}` : ""}`),
   reviewRegistrations: (id, ids, status) => request("POST", `/elections/${id}/registrations/review`, { body: { ids, status } }),
   publish: (id) => request("POST", `/elections/${id}/publish`),

@@ -4,7 +4,7 @@
 const { DuplicateError } = require("../errors");
 
 function createMemoryRepository() {
-  const tables = { users: [], elections: [], candidates: [], registrations: [], relayLog: [] };
+  const tables = { users: [], elections: [], candidates: [], registrations: [], relayLog: [], emailCodes: [], eligible: [] };
   const nextId = { users: 1, elections: 1, candidates: 1, registrations: 1, relayLog: 1 };
   const insert = (table, row) => {
     const full = { id: nextId[table]++, createdAt: new Date(), ...row };
@@ -17,10 +17,39 @@ function createMemoryRepository() {
 
   return {
     // ── Users ──
-    async createUser({ fullName, email, memberId = null, passwordHash, role }) {
+    async createUser({ fullName, email, memberId = null, passwordHash, role, emailVerified = false }) {
       if (tables.users.some((u) => u.email === email)) throw new DuplicateError("email");
       if (memberId && tables.users.some((u) => u.memberId === memberId)) throw new DuplicateError("memberId");
-      return insert("users", { fullName, email, memberId, passwordHash, role });
+      return insert("users", { fullName, email, memberId, passwordHash, role, emailVerified: Boolean(emailVerified) });
+    },
+    async findUserByMemberId(memberId) {
+      return copy(tables.users.find((u) => u.memberId === memberId));
+    },
+    async markEmailVerified(id) {
+      tables.users.find((u) => u.id === id).emailVerified = true;
+      tables.emailCodes = tables.emailCodes.filter((c) => c.userId !== id);
+    },
+    /** Deletes an account only if its email was never verified and it has no registrations. */
+    async removeUnverifiedUser(id) {
+      const u = tables.users.find((x) => x.id === id);
+      if (!u || u.emailVerified || tables.registrations.some((r) => r.userId === id)) return false;
+      tables.users = tables.users.filter((x) => x.id !== id);
+      tables.emailCodes = tables.emailCodes.filter((c) => c.userId !== id);
+      return true;
+    },
+
+    // ── Email codes ──
+    /** Stores a new code for the user, replacing any earlier one (attempts start again at 0). */
+    async saveEmailCode(userId, { codeHash, expiresAt }) {
+      tables.emailCodes = tables.emailCodes.filter((c) => c.userId !== userId);
+      tables.emailCodes.push({ userId, codeHash, expiresAt, attempts: 0, sentAt: new Date() });
+    },
+    async getEmailCode(userId) {
+      return copy(tables.emailCodes.find((c) => c.userId === userId));
+    },
+    async countEmailCodeAttempt(userId) {
+      const c = tables.emailCodes.find((x) => x.userId === userId);
+      if (c) c.attempts++;
     },
     async findUserByEmail(email) {
       return copy(tables.users.find((u) => u.email === email));
@@ -52,6 +81,7 @@ function createMemoryRepository() {
       for (const c of tables.candidates) if (c.electionId === id) photos.delete(c.id);
       tables.candidates = tables.candidates.filter((c) => c.electionId !== id);
       tables.registrations = tables.registrations.filter((r) => r.electionId !== id);
+      tables.eligible = tables.eligible.filter((e) => e.electionId !== id);
     },
     async setElectionChainId(id, chainElectionId) {
       tables.elections.find((e) => e.id === id).chainElectionId = chainElectionId;
@@ -150,6 +180,27 @@ function createMemoryRepository() {
         .filter((r) => r.electionId === electionId && r.onChain)
         .sort((a, b) => a.groupIndex - b.groupIndex)
         .map((r) => r.commitment);
+    },
+
+    // ── Eligible voters ──
+    /** Replaces the election's whole list. Entries are already normalised and unique. */
+    async replaceEligibleVoters(electionId, entries) {
+      tables.eligible = tables.eligible.filter((e) => e.electionId !== electionId);
+      for (const { memberId, email = null, fullName = null } of entries) tables.eligible.push({ electionId, memberId, email, fullName });
+      return entries.length;
+    },
+    async listEligibleVoters(electionId) {
+      return tables.eligible
+        .filter((e) => e.electionId === electionId)
+        .sort((a, b) => (a.memberId < b.memberId ? -1 : a.memberId > b.memberId ? 1 : 0))
+        .map(({ memberId, email, fullName }) => ({ memberId, email, fullName }));
+    },
+    async countEligibleVoters(electionId) {
+      return tables.eligible.filter((e) => e.electionId === electionId).length;
+    },
+    async findEligibleVoter(electionId, memberId) {
+      const e = tables.eligible.find((x) => x.electionId === electionId && x.memberId === memberId);
+      return e ? { memberId: e.memberId, email: e.email, fullName: e.fullName } : null;
     },
 
     // ── Relay log ──

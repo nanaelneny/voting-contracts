@@ -57,13 +57,15 @@ export function RegisterPage() {
   const [form, setForm] = useState({ fullName: "", memberId: "", email: "", password: "" });
   const { busy, error, run } = useAction();
   const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
-  const { memberIdLabel, allowedEmailDomains: domains } = useSettings();
+  const { memberIdLabel, allowedEmailDomains: domains, emailVerification } = useSettings();
 
   const submit = (e) => {
     e.preventDefault();
     run(async () => {
-      signIn(await api.register(form));
-      navigate("/", { replace: true });
+      const res = await api.register(form);
+      signIn(res);
+      if (emailVerification && !res.user.emailVerified) navigate("/verify-email", { replace: true, state: { justSent: res.emailSent } });
+      else navigate("/", { replace: true });
     });
   };
 
@@ -85,8 +87,11 @@ export function RegisterPage() {
           <label htmlFor="email" className="label">Email</label>
           <input id="email" type="email" autoComplete="email" required className="field" value={form.email} onChange={set("email")}
             placeholder={domains.length ? `you@${domains[0]}` : undefined} />
-          {domains.length > 0 && (
-            <p className="mt-1 text-xs text-muted">Use your organisation email (ending in @{domains.join(" or @")}).</p>
+          {(domains.length > 0 || emailVerification) && (
+            <p className="mt-1 text-xs text-muted">
+              {domains.length > 0 && <>Use your organisation email (ending in @{domains.join(" or @")}). </>}
+              {emailVerification && "We'll send a code to it to check it's yours."}
+            </p>
           )}
         </div>
         <div>

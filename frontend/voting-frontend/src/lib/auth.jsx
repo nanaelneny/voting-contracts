@@ -20,12 +20,15 @@ export function AuthProvider({ children }) {
     setUser(user);
   }, []);
 
+  // After the voter confirms their email, the server sends back the updated account.
+  const updateUser = useCallback((next) => setUser(next), []);
+
   const signOut = useCallback(() => {
     setToken(null);
     setUser(null);
   }, []);
 
-  return <AuthContext.Provider value={{ user, loading, signIn, signOut }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, loading, signIn, signOut, updateUser }}>{children}</AuthContext.Provider>;
 }
 
 export const useAuth = () => useContext(AuthContext);

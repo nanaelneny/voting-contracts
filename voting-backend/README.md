@@ -11,7 +11,8 @@ Votes are never stored in the database. They exist only on-chain.
 | Step | Who | Endpoint |
 |---|---|---|
 | 1. Create election (draft) and add candidates | Admin | `POST /api/elections`, `POST /api/elections/:id/candidates` |
-| 2. Register for the election with an identity commitment (made in the browser) | Voter (logged in) | `POST /api/elections/:id/registration` |
+| 1b. (Recommended) Upload the eligible voter list | Admin | `PUT /api/elections/:id/eligible-voters`, `GET`/`DELETE` the same |
+| 2. Confirm their email with the 6-digit code, then register for the election with an identity commitment (made in the browser) | Voter (logged in) | `POST /api/auth/verify-email`, `POST /api/elections/:id/registration` |
 | 3. Approve or reject registrations | Admin | `GET /api/elections/:id/registrations`, `POST /api/elections/:id/registrations/review` |
 | 4. Publish: create the election on-chain with candidates and approved voters | Admin | `POST /api/elections/:id/publish` |
 | 5. Add late approvals (any time before voting opens) | Admin | `POST /api/elections/:id/sync-voters` |
@@ -20,7 +21,7 @@ Votes are never stored in the database. They exist only on-chain.
 | 8. After voting closes, record the result on-chain | Admin | `POST /api/elections/:id/finalize` |
 | Live and final results, read from the blockchain | Anyone | `GET /api/elections/:id/results` |
 
-Other endpoints: `GET /api/settings` (institution name, member ID label, allowed email domains), `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`,
+Other endpoints: `GET /api/settings` (institution name, member ID label, allowed email domains, whether email verification is on), `POST /api/auth/register`, `POST /api/auth/login`, `GET /api/auth/me`, `POST /api/auth/email-code` (send a new code),
 `GET /api/elections`, `GET /api/elections/:id`, `PUT/DELETE /api/elections/:id` (drafts only),
 `POST /api/elections/:id/cancel` (before voting opens), `GET /api/admin/relay-stats`.
 
@@ -111,6 +112,9 @@ src/
   chain/provider.js      blockchain connection (response cache off, see the comment)
   services/electionService.js  publish, add voters, cancel, results, phase correction
   services/relayService.js     submits anonymous ballots, logs performance
+  services/eligibility.js      the eligible voter list: checking uploads and voters
+  services/emailVerification.js  6-digit email codes
+  services/mailer.js           sends emails over SMTP (or prints them when SMTP isn't set)
   routes/                HTTP endpoints
 scripts/
   initDb.js       npm run db:init       create the database and tables

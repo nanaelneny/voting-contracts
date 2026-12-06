@@ -20,7 +20,12 @@ function rethrowDuplicate(err) {
 }
 
 const mapUser = (r) =>
-  r && { id: r.id, fullName: r.full_name, email: r.email, memberId: r.member_id, passwordHash: r.password_hash, role: r.role, createdAt: r.created_at };
+  r && {
+    id: r.id, fullName: r.full_name, email: r.email, memberId: r.member_id, passwordHash: r.password_hash, role: r.role,
+    emailVerified: Boolean(r.email_verified), createdAt: r.created_at,
+  };
+
+const mapEligible = (r) => r && { memberId: r.member_id, email: r.email, fullName: r.full_name };
 
 const mapElection = (r) =>
   r && {
@@ -59,7 +64,7 @@ async function createMssqlRepository(dbConfig) {
     },
 
     // ── Users ──
-    async createUser({ fullName, email, memberId = null, passwordHash, role }) {
+    async createUser({ fullName, email, memberId = null, passwordHash, role, emailVerified = false }) {
       try {
         const r = await req()
           .input("full_name", sql.NVarChar(150), fullName)
@@ -67,8 +72,9 @@ async function createMssqlRepository(dbConfig) {
           .input("member_id", sql.NVarChar(50), memberId)
           .input("password_hash", sql.NVarChar(255), passwordHash)
           .input("role", sql.NVarChar(10), role)
-          .query(`INSERT INTO dbo.Users (full_name, email, member_id, password_hash, role)
-                  OUTPUT INSERTED.* VALUES (@full_name, @email, @member_id, @password_hash, @role)`);
+          .input("verified", sql.Bit, Boolean(emailVerified))
+          .query(`INSERT INTO dbo.Users (full_name, email, member_id, password_hash, role, email_verified)
+                  OUTPUT INSERTED.* VALUES (@full_name, @email, @member_id, @password_hash, @role, @verified)`);
         return one(r, mapUser);
       } catch (err) {
         rethrowDuplicate(err);
@@ -77,6 +83,45 @@ async function createMssqlRepository(dbConfig) {
     async findUserByEmail(email) {
       const r = await req().input("email", sql.NVarChar(255), email).query("SELECT * FROM dbo.Users WHERE email = @email");
       return one(r, mapUser);
+    },
+    async findUserByMemberId(memberId) {
+      const r = await req().input("member_id", sql.NVarChar(50), memberId).query("SELECT * FROM dbo.Users WHERE member_id = @member_id");
+      return one(r, mapUser);
+    },
+    async markEmailVerified(id) {
+      await req().input("id", sql.Int, id).query(`
+        UPDATE dbo.Users SET email_verified = 1 WHERE id = @id;
+        DELETE FROM dbo.EmailCodes WHERE user_id = @id;`);
+    },
+    /** Deletes an account only if its email was never verified and it has no registrations. */
+    async removeUnverifiedUser(id) {
+      const r = await req().input("id", sql.Int, id).query(`
+        DELETE FROM dbo.Users
+         WHERE id = @id AND email_verified = 0
+           AND NOT EXISTS (SELECT 1 FROM dbo.Registrations WHERE user_id = @id)`);
+      return r.rowsAffected[0] > 0;
+    },
+
+    // ── Email codes ──
+    /** Stores a new code for the user, replacing any earlier one (attempts start again at 0). */
+    async saveEmailCode(userId, { codeHash, expiresAt }) {
+      await req()
+        .input("uid", sql.Int, userId)
+        .input("hash", sql.Char(64), codeHash)
+        .input("expires", sql.DateTime2, expiresAt)
+        .query(`
+          UPDATE dbo.EmailCodes SET code_hash = @hash, expires_at = @expires, attempts = 0, sent_at = SYSUTCDATETIME()
+           WHERE user_id = @uid;
+          IF @@ROWCOUNT = 0
+            INSERT INTO dbo.EmailCodes (user_id, code_hash, expires_at) VALUES (@uid, @hash, @expires);`);
+    },
+    async getEmailCode(userId) {
+      const r = await req().input("uid", sql.Int, userId).query("SELECT * FROM dbo.EmailCodes WHERE user_id = @uid");
+      const row = r.recordset[0];
+      return row ? { userId: row.user_id, codeHash: row.code_hash, expiresAt: row.expires_at, attempts: row.attempts, sentAt: row.sent_at } : null;
+    },
+    async countEmailCodeAttempt(userId) {
+      await req().input("uid", sql.Int, userId).query("UPDATE dbo.EmailCodes SET attempts = attempts + 1 WHERE user_id = @uid");
     },
     async findUserById(id) {
       const r = await req().input("id", sql.Int, id).query("SELECT * FROM dbo.Users WHERE id = @id");
@@ -252,6 +297,47 @@ async function createMssqlRepository(dbConfig) {
       const r = await req().input("eid", sql.Int, electionId)
         .query("SELECT commitment FROM dbo.Registrations WHERE election_id = @eid AND on_chain = 1 ORDER BY group_index");
       return r.recordset.map((row) => row.commitment);
+    },
+
+    // ── Eligible voters ──
+    /** Replaces the election's whole list in one transaction. Entries are already normalised and unique. */
+    async replaceEligibleVoters(electionId, entries) {
+      const tx = new sql.Transaction(pool);
+      await tx.begin();
+      try {
+        await new sql.Request(tx).input("eid", sql.Int, electionId).query("DELETE FROM dbo.EligibleVoters WHERE election_id = @eid");
+        if (entries.length > 0) {
+          // Bulk insert: one round trip for thousands of rows instead of one query each.
+          const table = new sql.Table("dbo.EligibleVoters");
+          table.create = false;
+          table.columns.add("election_id", sql.Int, { nullable: false });
+          table.columns.add("member_id", sql.NVarChar(50), { nullable: false });
+          table.columns.add("email", sql.NVarChar(255), { nullable: true });
+          table.columns.add("full_name", sql.NVarChar(150), { nullable: true });
+          for (const e of entries) table.rows.add(electionId, e.memberId, e.email ?? null, e.fullName ?? null);
+          await new sql.Request(tx).bulk(table);
+        }
+        await tx.commit();
+        return entries.length;
+      } catch (err) {
+        await tx.rollback();
+        throw err;
+      }
+    },
+    async listEligibleVoters(electionId) {
+      const r = await req().input("eid", sql.Int, electionId)
+        .query("SELECT member_id, email, full_name FROM dbo.EligibleVoters WHERE election_id = @eid ORDER BY member_id");
+      return r.recordset.map(mapEligible);
+    },
+    async countEligibleVoters(electionId) {
+      const r = await req().input("eid", sql.Int, electionId)
+        .query("SELECT COUNT(*) AS n FROM dbo.EligibleVoters WHERE election_id = @eid");
+      return r.recordset[0].n;
+    },
+    async findEligibleVoter(electionId, memberId) {
+      const r = await req().input("eid", sql.Int, electionId).input("mid", sql.NVarChar(50), memberId)
+        .query("SELECT member_id, email, full_name FROM dbo.EligibleVoters WHERE election_id = @eid AND member_id = @mid");
+      return one(r, mapEligible);
     },
 
     // ── Relay log ──
