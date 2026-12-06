@@ -19,7 +19,7 @@ const navClass = ({ isActive }) =>
 
 export default function Layout() {
   const { user, signOut } = useAuth();
-  const { organisationName } = useSettings();
+  const { organisationName, emailVerification } = useSettings();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -65,6 +65,17 @@ export default function Layout() {
           </div>
         </div>
       </header>
+
+      {user && user.role !== "admin" && emailVerification && !user.emailVerified && location.pathname !== "/verify-email" && (
+        <div className="border-b border-warn/15 bg-warn-wash" role="status">
+          <p className="mx-auto flex max-w-5xl flex-wrap items-center gap-x-3 gap-y-1 px-5 py-2.5 text-sm text-warn">
+            <span>Confirm your email address to register for elections.</span>
+            <Link to="/verify-email" state={{ from: location.pathname }} className="font-semibold underline underline-offset-4">
+              Enter your code
+            </Link>
+          </p>
+        </div>
+      )}
 
       <main id="main" key={location.pathname} className="animate-page mx-auto w-full max-w-5xl flex-1 px-5 py-10 sm:py-14">
         <Outlet />

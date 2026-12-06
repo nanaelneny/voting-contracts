@@ -64,6 +64,18 @@ function loadConfig() {
     // Sign-up only accepts emails at these domains, e.g. "st.knust.edu.gh" or "company.com". Empty = any.
     allowedEmailDomains: (process.env.ALLOWED_EMAIL_DOMAINS || "")
       .split(",").map((d) => d.trim().toLowerCase().replace(/^@/, "")).filter(Boolean),
+    // Voters must confirm their email with a 6-digit code before registering for an election.
+    // On unless EMAIL_VERIFICATION=off. Codes are emailed through the SMTP server below; with no
+    // SMTP_HOST they are printed in the server's terminal instead (fine for testing only).
+    requireEmailVerification: (process.env.EMAIL_VERIFICATION || "on").trim().toLowerCase() !== "off",
+    smtp: {
+      host: (process.env.SMTP_HOST || "").trim(),
+      port: Number(process.env.SMTP_PORT || 587),
+      user: (process.env.SMTP_USER || "").trim(),
+      password: process.env.SMTP_PASSWORD || "",
+    },
+    // The "From" address on emails, e.g. "Secret Ballot <elections@example.org>". Defaults to SMTP_USER.
+    mailFrom: (process.env.MAIL_FROM || "").trim(),
     // Fewest registered voters an election can be published with (see electionService.publish).
     minVoters: Number(process.env.MIN_VOTERS ?? 3),
     relayRateLimitPerMinute: Number(process.env.RELAY_RATE_LIMIT_PER_MINUTE || 20),

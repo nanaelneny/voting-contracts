@@ -9,6 +9,7 @@ import { PageLoading } from "./components/ui";
 import ElectionsPage from "./pages/ElectionsPage";
 import ElectionPage from "./pages/ElectionPage";
 import { LoginPage, RegisterPage } from "./pages/AuthPages";
+import VerifyEmailPage from "./pages/VerifyEmailPage";
 import { AdminHome, NewElection, RelayStats } from "./pages/admin/AdminPages";
 import ManageElection from "./pages/admin/ManageElection";
 
@@ -42,6 +43,7 @@ function App() {
         <Route path="elections/:id" element={<ElectionPage />} />
         <Route path="login" element={<LoginPage />} />
         <Route path="register" element={<RegisterPage />} />
+        <Route path="verify-email" element={<VerifyEmailPage />} />
         <Route path="admin" element={<AdminOnly><AdminHome /></AdminOnly>} />
         <Route path="admin/elections/new" element={<AdminOnly><NewElection /></AdminOnly>} />
         <Route path="admin/elections/:id" element={<AdminOnly><ManageElection /></AdminOnly>} />

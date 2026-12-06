@@ -5,6 +5,8 @@
 //   npm run demo            (voting-backend, terminal 3)
 //
 // Log in as admin@demo.test / demo-admin-123
+// Email verification is on: codes for new voters are printed in this terminal.
+// To switch it off for a quick demo: EMAIL_VERIFICATION=off npm run demo
 const bcrypt = require("bcryptjs");
 const { Wallet } = require("ethers");
 const { createApp } = require("../src/app");
@@ -38,10 +40,12 @@ async function main() {
     organisationName: process.env.ORGANISATION_NAME || "",
     memberIdLabel: process.env.MEMBER_ID_LABEL || "Member ID",
     relayRateLimitPerMinute: 100,
+    requireEmailVerification: (process.env.EMAIL_VERIFICATION || "on").toLowerCase() !== "off",
+    smtp: {}, // no SMTP in the demo: emails are printed below instead
   };
 
   const repo = createMemoryRepository();
-  await repo.createUser({ fullName: "Demo Election Officer", email: "admin@demo.test", passwordHash: await bcrypt.hash("demo-admin-123", 10), role: "admin" });
+  await repo.createUser({ fullName: "Demo Election Officer", email: "admin@demo.test", passwordHash: await bcrypt.hash("demo-admin-123", 10), role: "admin", emailVerified: true });
 
   const chain = createVotingClient({
     address: deployment.address,
@@ -55,6 +59,7 @@ async function main() {
   app.listen(port, () => {
     console.log(`Demo API (in-memory, no SQL Server) on http://localhost:${port}`);
     console.log("Admin login: admin@demo.test / demo-admin-123");
+    if (config.requireEmailVerification) console.log("Email codes for new voters will be printed here.");
   });
 }
 

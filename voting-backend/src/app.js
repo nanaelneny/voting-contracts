@@ -7,6 +7,9 @@ const { securityHeaders } = require("./security");
 const { createAuth } = require("./auth/auth");
 const { createElectionService } = require("./services/electionService");
 const { createRelayService } = require("./services/relayService");
+const { createEligibility } = require("./services/eligibility");
+const { createEmailVerification } = require("./services/emailVerification");
+const { createMailer } = require("./services/mailer");
 const { authRoutes } = require("./routes/auth");
 const { electionRoutes } = require("./routes/elections");
 const { registrationRoutes } = require("./routes/registrations");
@@ -17,12 +20,15 @@ const { voteRoutes } = require("./routes/votes");
  * @param deps.chain   votingClient
  * @param deps.config  see config.js
  * @param deps.clock   async () => Date, the current time (defaults to the computer clock)
+ * @param deps.mailer  sends emails (defaults to SMTP from config, or printing them; tests pass a fake)
  */
-function createApp({ repo, chain, config, clock = async () => new Date(), chainInfo = {} }) {
+function createApp({ repo, chain, config, clock = async () => new Date(), chainInfo = {}, mailer = createMailer(config) }) {
   const auth = createAuth({ config, repo });
-  const elections = createElectionService({ repo, chain, clock, config });
+  const eligibility = createEligibility({ repo });
+  const verification = createEmailVerification({ repo, mailer, config });
+  const elections = createElectionService({ repo, chain, clock, config, eligibility });
   const relay = createRelayService({ repo, chain });
-  const deps = { repo, chain, config, clock, auth, elections, relay };
+  const deps = { repo, chain, config, clock, auth, elections, relay, eligibility, verification };
 
   const app = express();
   app.disable("x-powered-by");
@@ -33,6 +39,8 @@ function createApp({ repo, chain, config, clock = async () => new Date(), chainI
   app.use(cors({ origin: config.corsOrigin }));
   // Photo uploads are bigger than other requests, so only their route gets a higher limit.
   app.use("/api/elections/:id/candidates/:candidateId/photo", express.json({ limit: "800kb" }));
+  // An eligible voter list can hold tens of thousands of students.
+  app.use("/api/elections/:id/eligible-voters", express.json({ limit: "8mb" }));
   app.use(express.json({ limit: "100kb" }));
 
   app.get("/api/health", (_req, res) => res.json({ ok: true }));
@@ -42,6 +50,7 @@ function createApp({ repo, chain, config, clock = async () => new Date(), chainI
       organisationName: config.organisationName || "",
       memberIdLabel: config.memberIdLabel || "Member ID",
       allowedEmailDomains: config.allowedEmailDomains || [],
+      emailVerification: Boolean(config.requireEmailVerification),
     })
   );
   // Candidate photos are public, like the candidate list.

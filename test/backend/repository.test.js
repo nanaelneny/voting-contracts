@@ -168,6 +168,81 @@ function repositorySuite(name, makeRepo, resetRepo) {
       expect(await repo.getRegistration(e.id, v.id)).to.equal(null);
     });
 
+    it("verifies emails, keeps one code per user, and removes only unverified accounts with no registrations", async () => {
+      const u = await user(1, { memberId: "STU1" });
+      expect(u.emailVerified).to.equal(false);
+      expect((await user(2, { role: "admin", emailVerified: true })).emailVerified).to.equal(true);
+      expect((await repo.findUserByMemberId("STU1")).id).to.equal(u.id);
+      expect(await repo.findUserByMemberId("NOBODY")).to.equal(null);
+
+      const expiresAt = new Date("2030-01-01T08:15:00Z");
+      await repo.saveEmailCode(u.id, { codeHash: "a".repeat(64), expiresAt });
+      await repo.countEmailCodeAttempt(u.id);
+      await repo.countEmailCodeAttempt(u.id);
+      let code = await repo.getEmailCode(u.id);
+      expect(code).to.include({ codeHash: "a".repeat(64), attempts: 2 });
+      expect(new Date(code.expiresAt).getTime()).to.equal(expiresAt.getTime());
+      expect(code.sentAt).to.be.instanceOf(Date);
+
+      await repo.saveEmailCode(u.id, { codeHash: "b".repeat(64), expiresAt }); // a new code resets the count
+      code = await repo.getEmailCode(u.id);
+      expect(code).to.include({ codeHash: "b".repeat(64), attempts: 0 });
+
+      // An unverified account with a registration is kept
+      const admin = await user(3, { role: "admin", emailVerified: true });
+      const e = await election(admin.id);
+      const withReg = await user(4);
+      await repo.saveRegistration(e.id, withReg.id, "4");
+      expect(await repo.removeUnverifiedUser(withReg.id)).to.equal(false);
+
+      await repo.markEmailVerified(u.id);
+      expect((await repo.findUserById(u.id)).emailVerified).to.equal(true);
+      expect(await repo.getEmailCode(u.id)).to.equal(null); // the code is gone once used
+      expect(await repo.removeUnverifiedUser(u.id)).to.equal(false); // verified accounts are kept
+
+      const stale = await user(5, { memberId: "STU5" });
+      await repo.saveEmailCode(stale.id, { codeHash: "c".repeat(64), expiresAt });
+      expect(await repo.removeUnverifiedUser(stale.id)).to.equal(true);
+      expect(await repo.findUserById(stale.id)).to.equal(null);
+      await user(6, { memberId: "STU5" }); // its member ID is free again
+    });
+
+    it("replaces, lists, counts and finds eligible voters; deleting the election removes its list", async () => {
+      const admin = await user(1, { role: "admin" });
+      const e1 = await election(admin.id);
+      const e2 = await election(admin.id);
+      expect(await repo.countEligibleVoters(e1.id)).to.equal(0);
+      expect(await repo.listEligibleVoters(e1.id)).to.deep.equal([]);
+
+      await repo.replaceEligibleVoters(e1.id, [
+        { memberId: "B2", email: "b@test.edu", fullName: "Bea" },
+        { memberId: "A1", email: null, fullName: null },
+      ]);
+      await repo.replaceEligibleVoters(e2.id, [{ memberId: "A1", email: null, fullName: null }]);
+      expect(await repo.countEligibleVoters(e1.id)).to.equal(2);
+      expect(await repo.listEligibleVoters(e1.id)).to.deep.equal([
+        { memberId: "A1", email: null, fullName: null },
+        { memberId: "B2", email: "b@test.edu", fullName: "Bea" },
+      ]);
+      expect(await repo.findEligibleVoter(e1.id, "B2")).to.deep.equal({ memberId: "B2", email: "b@test.edu", fullName: "Bea" });
+      expect(await repo.findEligibleVoter(e1.id, "C3")).to.equal(null);
+
+      // Replacing swaps the whole list; an empty list removes it
+      await repo.replaceEligibleVoters(e1.id, [{ memberId: "C3", email: null, fullName: null }]);
+      expect((await repo.listEligibleVoters(e1.id)).map((x) => x.memberId)).to.deep.equal(["C3"]);
+      await repo.replaceEligibleVoters(e1.id, []);
+      expect(await repo.countEligibleVoters(e1.id)).to.equal(0);
+
+      // Thousands at once (the SQL Server version inserts them in bulk)
+      const many = Array.from({ length: 3000 }, (_, i) => ({ memberId: `S${String(i).padStart(5, "0")}`, email: null, fullName: null }));
+      expect(await repo.replaceEligibleVoters(e1.id, many)).to.equal(3000);
+      expect(await repo.countEligibleVoters(e1.id)).to.equal(3000);
+
+      await repo.deleteElection(e2.id);
+      expect(await repo.countEligibleVoters(e2.id)).to.equal(0);
+      expect(await repo.countEligibleVoters(e1.id)).to.equal(3000);
+    });
+
     it("logs relayed transactions and summarises them", async () => {
       await repo.logRelay({ kind: "vote", chainElectionId: 1, txHash: "0xabc", status: "success", gasUsed: "360000", latencyMs: 100 });
       await repo.logRelay({ kind: "vote", chainElectionId: 1, txHash: "0xdef", status: "success", gasUsed: "370000", latencyMs: 300 });
@@ -207,7 +282,7 @@ if (process.env.MSSQL_TEST === "1") {
     async () => {
       const pool = await new sql.ConnectionPool(testDb).connect();
       await pool.request().batch(`
-        DELETE FROM dbo.RelayLog; DELETE FROM dbo.Registrations; DELETE FROM dbo.Candidates;
+        DELETE FROM dbo.RelayLog; DELETE FROM dbo.Registrations; DELETE FROM dbo.EligibleVoters; DELETE FROM dbo.EmailCodes; DELETE FROM dbo.Candidates;
         DELETE FROM dbo.Elections; DELETE FROM dbo.Users;`);
       await pool.close();
     }

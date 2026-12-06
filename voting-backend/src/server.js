@@ -34,6 +34,12 @@ async function main() {
 
   app.listen(config.port, () => {
     console.log(`Voting API on http://localhost:${config.port}  (contract ${address}, chain ${network.chainId})`);
+    if (config.requireEmailVerification && !config.smtp.host) {
+      console.warn(
+        "\n⚠  Email verification is on, but no SMTP server is set (SMTP_HOST in .env), so codes are\n" +
+          "   printed here instead of emailed. Fine for testing; set up SMTP before a real election.\n"
+      );
+    }
   });
 }
 

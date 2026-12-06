@@ -17,6 +17,24 @@ In `voting-backend/.env`:
 | `MEMBER_ID_LABEL` | `Staff number` | What the sign-up form calls a member's ID (default `Member ID`). Each ID can only be used once. |
 | `ALLOWED_EMAIL_DOMAINS` | `company.com` | Only these email addresses can sign up (empty: any) |
 | `MIN_VOTERS` | `3` | Fewest registered voters an election can be published with |
+| `EMAIL_VERIFICATION` | `on` | Voters confirm their email with a 6-digit code before registering for an election (default `on`) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `MAIL_FROM` | `smtp.gmail.com` | The email server that sends the codes. Without `SMTP_HOST`, codes are printed in the backend's terminal (testing only) |
+
+### Who can vote
+
+Each election can have an **eligible voter list**, uploaded by the election officer on the
+election's Manage page as a CSV file (for example, the registry's list of current students).
+Columns: the member ID (e.g. `Student ID`), and optionally `Email` and `Name`. In Excel:
+File → Save As → CSV.
+
+- Only people whose ID is on the list can register. Past students and made-up IDs are turned away.
+- When the list has an email for someone, their account must use that email, so nobody can
+  register with another person's ID. Email verification proves they own that inbox.
+- The officer can approve everyone on the list in one click; people not on it can't be approved,
+  and publishing is refused if an approved voter has since been taken off the list.
+- Without a list, anyone with an account can register and the officer checks each one by hand.
+- An account that never confirmed its email gives up its email and member ID after a day, so
+  someone who typed another student's ID can't block them for good.
 
 ## Repository layout
 
@@ -134,6 +152,7 @@ Voters pay nothing on either; the relayer pays. A double vote is refused before 
 |---|---|
 | Changing the result | Votes are on the blockchain. The admin can only add voters or cancel an election *before* voting opens; nobody can edit or delete votes. Anyone can recount on the block explorer. |
 | Voting twice / voting without being registered | Each ballot needs a zero-knowledge proof of membership; the contract refuses a reused nullifier. |
+| Ineligible people registering (past students, made-up or borrowed IDs) | The election's eligible voter list is checked at registration, approval and publishing; email verification (6-digit code, 15 minutes, 5 guesses, stored only as a keyed hash) proves the voter owns the email on the list. |
 | A voter making themselves admin | Sign-up always creates a voter, whatever is sent. The role is read from the database on every request, not trusted from the login token. |
 | Forged login tokens | Tokens are signed with `JWT_SECRET`; the backend refuses to start if it's shorter than 32 characters. |
 | Guessing passwords | Login allows 5 wrong passwords per account and 100 per network every 15 minutes; sign-ups are limited per network per hour. Behind a hosting proxy, set `TRUST_PROXY=1`. |

@@ -20,6 +20,7 @@ async function main() {
       email: email.trim().toLowerCase(),
       passwordHash: await bcrypt.hash(password, 10),
       role: "admin",
+      emailVerified: true, // the officer creating the account vouches for it
     });
     console.log(`Admin created: ${user.email} (id ${user.id})`);
   } finally {

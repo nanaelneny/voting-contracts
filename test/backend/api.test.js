@@ -39,7 +39,7 @@ const CONFIG = {
  * With { rpcUrl }, the backend reaches the chain over HTTP JSON-RPC exactly like in
  * production, using ONE key for both admin and relayer (the hardest case for nonces).
  */
-async function setup({ rpcUrl } = {}) {
+async function setup({ rpcUrl, config = {} } = {}) {
   let [adminSigner, relayerSigner] = await ethers.getSigners();
   const semaphore = await deploySemaphore();
   const voting = await ethers.deployContract("VotingV2", [adminSigner.address, await semaphore.getAddress()]);
@@ -53,12 +53,17 @@ async function setup({ rpcUrl } = {}) {
   const repo = createMemoryRepository();
   // Use blockchain time as "now", so moving the chain clock in tests moves the API's clock too.
   const clock = async () => new Date((await ethers.provider.getBlock("latest")).timestamp * 1000);
-  const app = createApp({ repo, chain, config: CONFIG, clock });
+  // Emails are kept here instead of being sent, so tests can read the codes.
+  const mailbox = [];
+  const mailer = { kind: "test", send: async (m) => mailbox.push(m) };
+  // Shared CONFIG unless a test asks for different settings (some tests change CONFIG while running).
+  const settings = Object.keys(config).length > 0 ? { ...CONFIG, ...config } : CONFIG;
+  const app = createApp({ repo, chain, config: settings, clock, mailer });
 
   await repo.createUser({ fullName: "Election Officer", email: "admin@knust.edu.gh", passwordHash: await bcrypt.hash("admin-password", 4), role: "admin" });
   const adminToken = (await request(app).post("/api/auth/login").send({ email: "admin@knust.edu.gh", password: "admin-password" })).body.token;
 
-  return { app, repo, chain, voting, semaphore, relayerSigner, adminToken, clock };
+  return { app, repo, chain, voting, semaphore, relayerSigner, adminToken, clock, mailbox };
 }
 
 async function registerVoter(app, n) {
@@ -129,13 +134,15 @@ describe("Backend API", function () {
 
       const sameId = await request(ctx.app).post("/api/auth/register").send({ ...base, email: "yaw2@st.knust.edu.gh", memberId: "20260002" });
       expect(sameId.status).to.equal(409); // Kofi's ID, from the test above
-      expect(sameId.body.error).to.equal("That Student ID is already registered"); // uses the configured label
+      expect(sameId.body.error).to.match(/^That Student ID is already registered/); // uses the configured label
 
       const gmail = await request(ctx.app).post("/api/auth/register").send({ ...base, email: "yaw@gmail.com", memberId: "20260003" });
       expect(gmail.body.code).to.equal("EMAIL_DOMAIN");
 
       const settings = await request(ctx.app).get("/api/settings");
-      expect(settings.body).to.deep.equal({ organisationName: "KNUST SRC", memberIdLabel: "Student ID", allowedEmailDomains: ["st.knust.edu.gh"] });
+      expect(settings.body).to.deep.equal({
+        organisationName: "KNUST SRC", memberIdLabel: "Student ID", allowedEmailDomains: ["st.knust.edu.gh"], emailVerification: false,
+      });
     });
 
     it("login checks the password and doesn't reveal whether an email exists", async () => {
@@ -519,6 +526,197 @@ describe("Backend API", function () {
       const locked = await request(ctx.app).put(`/api/elections/${election.id}/candidates/${cid}/photo`).set(as(ctx.adminToken))
         .send({ image: dataUrl("image/png", PNG) });
       expect(locked.body.code).to.equal("PHOTO_LOCKED");
+    });
+  });
+
+  describe("Email verification", function () {
+    let ctx, election;
+    const signUp = (n, extra = {}) =>
+      request(ctx.app).post("/api/auth/register").send({
+        fullName: `Voter ${n}`, email: `voter${n}@st.knust.edu.gh`, memberId: `3000${n}`, password: "password123", ...extra,
+      });
+    const codeIn = (mail) => mail.text.match(/\b(\d{6})\b/)[1];
+    const register = (token) =>
+      request(ctx.app).post(`/api/elections/${election.id}/registration`).set(as(token)).send({ commitment: new Identity().commitment.toString() });
+
+    before(async () => {
+      ctx = await setup({ config: { requireEmailVerification: true } });
+      election = await createElection(ctx);
+    });
+
+    it("sign-up emails a 6-digit code, and the website is told verification is on", async () => {
+      const res = await signUp(1);
+      expect(res.status).to.equal(201);
+      expect(res.body.user.emailVerified).to.equal(false);
+      expect(res.body.emailSent).to.equal(true);
+      const mail = ctx.mailbox.at(-1);
+      expect(mail.to).to.equal("voter1@st.knust.edu.gh");
+      expect(codeIn(mail)).to.match(/^\d{6}$/);
+      expect((await request(ctx.app).get("/api/settings")).body.emailVerification).to.equal(true);
+    });
+
+    it("an unverified voter can't register for an election", async () => {
+      const { body } = await signUp(2);
+      const res = await register(body.token);
+      expect(res.status).to.equal(403);
+      expect(res.body.code).to.equal("EMAIL_NOT_VERIFIED");
+    });
+
+    it("the right code verifies the email; then registration works", async () => {
+      const { body } = await signUp(3);
+      const code = codeIn(ctx.mailbox.at(-1));
+      const ok = await request(ctx.app).post("/api/auth/verify-email").set(as(body.token)).send({ code: ` ${code.slice(0, 3)} ${code.slice(3)} ` });
+      expect(ok.status).to.equal(200);
+      expect(ok.body.user.emailVerified).to.equal(true);
+      expect((await request(ctx.app).get("/api/auth/me").set(as(body.token))).body.user.emailVerified).to.equal(true);
+      expect((await register(body.token)).status).to.equal(201);
+    });
+
+    it("wrong codes count down, then a new code is needed", async () => {
+      const { body } = await signUp(4);
+      const right = codeIn(ctx.mailbox.at(-1));
+      const wrong = right === "000000" ? "111111" : "000000";
+      const tries = [];
+      for (let i = 0; i < 5; i++) tries.push(await request(ctx.app).post("/api/auth/verify-email").set(as(body.token)).send({ code: wrong }));
+      expect(tries[0].body.code).to.equal("WRONG_CODE");
+      expect(tries[0].body.error).to.include("4 tries left");
+      // After 5 wrong guesses even the right code is refused
+      const locked = await request(ctx.app).post("/api/auth/verify-email").set(as(body.token)).send({ code: right });
+      expect(locked.status).to.equal(429);
+      expect(locked.body.code).to.equal("TOO_MANY_ATTEMPTS");
+      expect((await request(ctx.app).post("/api/auth/verify-email").set(as(body.token)).send({ code: "12ab" })).status).to.equal(400);
+    });
+
+    it("expired codes are refused, and new codes can't be requested more than once a minute", async () => {
+      const { body } = await signUp(5);
+      const again = await request(ctx.app).post("/api/auth/email-code").set(as(body.token));
+      expect(again.status).to.equal(429);
+      expect(again.body.code).to.equal("CODE_RECENTLY_SENT");
+
+      const user = await ctx.repo.findUserByEmail("voter5@st.knust.edu.gh");
+      await ctx.repo.saveEmailCode(user.id, { codeHash: "0".repeat(64), expiresAt: new Date(Date.now() - 1000) });
+      const res = await request(ctx.app).post("/api/auth/verify-email").set(as(body.token)).send({ code: "123456" });
+      expect(res.body.code).to.equal("CODE_EXPIRED");
+    });
+
+    it("a new code replaces the old one after a minute", async () => {
+      const { createEmailVerification } = require("../../voting-backend/src/services/emailVerification");
+      const user = await ctx.repo.findUserByEmail("voter2@st.knust.edu.gh");
+      let now = new Date(Date.now() + 61_000); // a minute after sign-up
+      const sent = [];
+      const verification = createEmailVerification({ repo: ctx.repo, mailer: { send: async (m) => sent.push(m) }, config: CONFIG, now: () => now });
+      await verification.sendCode(user);
+      const code = codeIn(sent[0]);
+      now = new Date(now.getTime() + 14 * 60_000); // still within 15 minutes
+      await verification.verify(user, code);
+      expect((await ctx.repo.findUserById(user.id)).emailVerified).to.equal(true);
+    });
+
+    it("an account that never verified gives up its student ID after a day; a verified one never does", async () => {
+      // Someone signs up with voter 6's ID and an address they can't confirm.
+      await signUp(60, { memberId: "30006" });
+      expect((await signUp(6)).status).to.equal(409); // the real voter 6 is blocked at first
+
+      const realNow = Date.now;
+      Date.now = () => realNow() + 25 * 3600_000; // a day later
+      try {
+        expect((await signUp(6)).status).to.equal(201); // the stale account was removed
+        expect((await signUp(61, { memberId: "30003" })).status).to.equal(409); // voter 3 verified: their ID stays theirs
+      } finally {
+        Date.now = realNow;
+      }
+    });
+  });
+
+  describe("Eligible voter list", function () {
+    let ctx, election;
+    const list = [
+      { memberId: "20261", email: "student1@st.knust.edu.gh", fullName: "Student 1" },
+      { memberId: "2026 2" }, // spaces are ignored
+      { memberId: "20263", email: "someone.else@st.knust.edu.gh" }, // student 3 must use this email
+    ];
+    const tokens = {};
+    const register = (n) =>
+      request(ctx.app).post(`/api/elections/${election.id}/registration`).set(as(tokens[n])).send({ commitment: new Identity().commitment.toString() });
+    const upload = (voters, token = ctx.adminToken) =>
+      request(ctx.app).put(`/api/elections/${election.id}/eligible-voters`).set(as(token)).send({ voters });
+
+    before(async () => {
+      ctx = await setup();
+      election = await createElection(ctx);
+      for (const n of [1, 2, 3, 4]) tokens[n] = await registerVoter(ctx.app, n);
+      // Student 4 registers before the officer uploads the list
+      expect((await register(4)).status).to.equal(201);
+    });
+
+    it("the officer uploads a list; bad lists are refused", async () => {
+      expect((await upload([{ memberId: "1" }, { memberId: " 1 " }])).body.code).to.equal("DUPLICATE_ID");
+      expect((await upload([{ memberId: "1", email: "nope" }])).status).to.equal(400);
+      expect((await upload([])).status).to.equal(400);
+      expect((await upload([{ email: "x@st.knust.edu.gh" }])).status).to.equal(400);
+      expect((await upload(list, tokens[1])).status).to.equal(403); // voters can't
+
+      const res = await upload(list);
+      expect(res.status).to.equal(200);
+      expect(res.body).to.include({ count: 3, withEmail: 2 });
+      const summary = await request(ctx.app).get(`/api/elections/${election.id}/eligible-voters`).set(as(ctx.adminToken));
+      expect(summary.body.sample.map((e) => e.memberId)).to.deep.equal(["20261", "20262", "20263"]);
+    });
+
+    it("only voters on the list can register, with the email on the list", async () => {
+      expect((await register(1)).status).to.equal(201);
+      expect((await register(2)).status).to.equal(201); // listed as "2026 2"
+
+      const wrongEmail = await register(3);
+      expect(wrongEmail.status).to.equal(403);
+      expect(wrongEmail.body.code).to.equal("NOT_ELIGIBLE");
+      expect(wrongEmail.body.error).to.include("different email");
+      const mine = await request(ctx.app).get(`/api/elections/${election.id}/registration`).set(as(tokens[3]));
+      expect(mine.body).to.include({ registration: null, eligible: "email_mismatch" });
+      expect(mine.body.eligibleReason).to.include("different email");
+
+      const notListed = await request(ctx.app).post("/api/auth/register").send({
+        fullName: "Past Student", email: "old@st.knust.edu.gh", memberId: "20190001", password: "password123",
+      });
+      const res = await request(ctx.app).post(`/api/elections/${election.id}/registration`).set(as(notListed.body.token))
+        .send({ commitment: new Identity().commitment.toString() });
+      expect(res.status).to.equal(403);
+      expect(res.body.error).to.include("isn't on the list of eligible voters");
+    });
+
+    it("the officer sees who is on the list, and can't approve anyone who isn't", async () => {
+      const { body } = await request(ctx.app).get(`/api/elections/${election.id}/registrations`).set(as(ctx.adminToken));
+      const byName = Object.fromEntries(body.registrations.map((r) => [r.user.fullName, r]));
+      expect(byName["Student 1"].eligible).to.equal("eligible");
+      expect(byName["Student 4"].eligible).to.equal("not_listed"); // registered before the list existed
+
+      const review = (ids, status) =>
+        request(ctx.app).post(`/api/elections/${election.id}/registrations/review`).set(as(ctx.adminToken)).send({ ids, status });
+      const refused = await review([byName["Student 1"].id, byName["Student 4"].id], "approved");
+      expect(refused.status).to.equal(409);
+      expect(refused.body.error).to.include("Student 4");
+      expect((await review([byName["Student 1"].id, byName["Student 2"].id], "approved")).body.updated).to.equal(2);
+      expect((await review([byName["Student 4"].id], "rejected")).body.updated).to.equal(1);
+    });
+
+    it("publishing is refused if an approved voter was taken off the list", async () => {
+      await upload([list[0], list[2]]); // student 2 removed after being approved
+      const res = await request(ctx.app).post(`/api/elections/${election.id}/publish`).set(as(ctx.adminToken));
+      expect(res.status).to.equal(409);
+      expect(res.body.code).to.equal("NOT_ELIGIBLE");
+
+      await upload(list);
+      expect((await request(ctx.app).post(`/api/elections/${election.id}/publish`).set(as(ctx.adminToken))).status).to.equal(200);
+    });
+
+    it("removing the list goes back to checking by hand; the list is locked once voting opens", async () => {
+      const del = await request(ctx.app).delete(`/api/elections/${election.id}/eligible-voters`).set(as(ctx.adminToken));
+      expect(del.body.count).to.equal(0);
+      const { body } = await request(ctx.app).get(`/api/elections/${election.id}/registrations`).set(as(ctx.adminToken));
+      expect(body.registrations.every((r) => r.eligible === null)).to.equal(true);
+
+      await time.increaseTo(election.start);
+      expect((await upload(list)).body.code).to.equal("REGISTRATION_CLOSED");
     });
   });
 

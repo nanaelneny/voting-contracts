@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useParams } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { useSettings } from "../lib/settings";
 import { formatDateTime, formatWindow, relative, shortHash } from "../lib/format";
 import { backupFile, createIdentity, hasBackup, importBackup, loadIdentity, loadReceipt, markBackedUp, saveReceipt } from "../lib/identity";
 import Results from "../components/Results";
@@ -63,7 +64,14 @@ export default function ElectionPage() {
           ) : election.status === "closed" ? (
             <ClosedSection election={election} user={user} />
           ) : (
-            <RegistrationSection election={election} registration={registration} user={user} onChange={reg.reload} />
+            <RegistrationSection
+              election={election}
+              registration={registration}
+              user={user}
+              eligible={reg.data?.eligible ?? null}
+              eligibleReason={reg.data?.eligibleReason ?? null}
+              onChange={reg.reload}
+            />
           )}
         </div>
 
@@ -258,9 +266,11 @@ function BackupCard({ election, user, identity }) {
   );
 }
 
-function RegistrationSection({ election, registration, user, onChange }) {
+function RegistrationSection({ election, registration, user, eligible, eligibleReason, onChange }) {
   const [identity, setIdentity] = useLocalIdentity(user.id, election.id);
   const { busy, error, run } = useAction();
+  const { emailVerification } = useSettings();
+  const location = useLocation();
   const registrationOpen = new Date() < new Date(election.startTime);
   const keyMatches = identity && registration && identity.commitment.toString() === registration.commitment;
 
@@ -274,9 +284,33 @@ function RegistrationSection({ election, registration, user, onChange }) {
 
   if (!registration) {
     if (!registrationOpen) return <Notice title="Registration has closed for this election." />;
+    if (emailVerification && !user.emailVerified) {
+      return (
+        <section aria-labelledby="reg" className="panel p-6 sm:p-7">
+          <h2 id="reg">Confirm your email first</h2>
+          <p className="mt-2 text-muted">
+            Before you can register, enter the 6-digit code we sent to <span className="font-medium text-ink">{user.email}</span>.
+          </p>
+          <Link to="/verify-email" state={{ from: location.pathname }} className="btn-primary mt-6 w-full sm:w-auto">Enter your code</Link>
+        </section>
+      );
+    }
+    if (eligibleReason) {
+      return (
+        <section aria-labelledby="reg" className="rounded-2xl bg-bad-wash p-6 sm:p-7">
+          <h2 id="reg" className="text-bad">You're not on the voter list</h2>
+          <p className="mt-2 text-ink/80">{eligibleReason}</p>
+        </section>
+      );
+    }
     return (
       <section aria-labelledby="reg" className="panel p-6 sm:p-7">
         <h2 id="reg">Register to vote</h2>
+        {eligible === "eligible" && (
+          <p className="mt-2 flex items-center gap-2 text-sm font-medium text-good">
+            <Check className="size-4" /> You're on the voter list for this election.
+          </p>
+        )}
         <p className="mt-2 text-muted">
           Your browser will make a private voter key for this election. It never leaves this device, so register from the device you'll vote on.
         </p>

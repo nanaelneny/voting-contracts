@@ -22,9 +22,11 @@ src/
   lib/identity.js          voter keys: create, store in this browser, backup file, restore
   lib/ballot.js            builds the zero-knowledge proof and submits the ballot
   lib/auth.jsx             login state
+  lib/voterList.js         reads the eligible voter list CSV (Excel "Save As → CSV")
   pages/ElectionsPage.jsx  list of elections
   pages/ElectionPage.jsx   register, ballot paper, receipt, results
   pages/AuthPages.jsx      log in, create account
+  pages/VerifyEmailPage.jsx  enter the 6-digit email code
   pages/admin/             election officer screens
   components/              layout, results bars, shared UI
 ```
